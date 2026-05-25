@@ -9,10 +9,18 @@ import {
   User, 
   Database,
   Building,
-  BellRing,
   Menu,
   X
 } from "lucide-react";
+import { 
+  collection, 
+  doc, 
+  getDoc, 
+  setDoc, 
+  updateDoc, 
+  onSnapshot 
+} from "firebase/firestore";
+import { db, handleFirestoreError, OperationType } from "./lib/firebase";
 import { InventoryItem, Shipment, ActivityLog, DashboardStats } from "./types";
 import DashboardOverview from "./components/DashboardOverview";
 import InventoryManager from "./components/InventoryManager";
@@ -42,30 +50,118 @@ export default function App() {
   // Quick Action: restock selected item directly
   const [selectedRestockItem, setSelectedRestockItem] = useState<InventoryItem | null>(null);
 
-  // Fetch full dashboard data
-  const fetchDashboardData = async () => {
-    try {
-      const res = await fetch("/api/dashboard-summary");
-      if (res.ok) {
-        const data = await res.json();
-        setInventory(data.inventory);
-        setShipments(data.shipments);
-        setLogs(data.logs);
-        setStats(data.stats);
-      }
-    } catch (err) {
-      console.error("Gagal sinkronisasi data dashboard:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Run on mount + poll every 4 seconds for real-time look
+  // Load real-time streamed data from Firestore directly
   useEffect(() => {
-    fetchDashboardData();
-    const interval = setInterval(fetchDashboardData, 4000);
-    return () => clearInterval(interval);
+    setLoading(true);
+    let inventoryReady = false;
+    let shipmentsReady = false;
+    let logsReady = false;
+
+    // Check loading completion safely
+    const checkCompletion = () => {
+      if (inventoryReady && shipmentsReady && logsReady) {
+        setLoading(false);
+      }
+    };
+
+    // 1. Stream inventory
+    const unsubInv = onSnapshot(
+      collection(db, "inventory"),
+      (snapshot) => {
+        const items: InventoryItem[] = [];
+        snapshot.forEach((d) => {
+          items.push(d.data() as InventoryItem);
+        });
+        setInventory(items);
+        inventoryReady = true;
+        checkCompletion();
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, "inventory");
+        setLoading(false);
+      }
+    );
+
+    // 2. Stream shipments (max 15 latest)
+    const unsubShip = onSnapshot(
+      collection(db, "shipments"),
+      (snapshot) => {
+        const items: Shipment[] = [];
+        snapshot.forEach((d) => {
+          items.push(d.data() as Shipment);
+        });
+        // Sort in memory by date descending
+        items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        setShipments(items);
+        shipmentsReady = true;
+        checkCompletion();
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, "shipments");
+        setLoading(false);
+      }
+    );
+
+    // 3. Stream logs (max 15 latest)
+    const unsubLogs = onSnapshot(
+      collection(db, "logs"),
+      (snapshot) => {
+        const items: ActivityLog[] = [];
+        snapshot.forEach((d) => {
+          items.push(d.data() as ActivityLog);
+        });
+        // Sort in memory by timestamp descending
+        items.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+        setLogs(items);
+        logsReady = true;
+        checkCompletion();
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, "logs");
+        setLoading(false);
+      }
+    );
+
+    return () => {
+      unsubInv();
+      unsubShip();
+      unsubLogs();
+    };
   }, []);
+
+  // Compute live statistics automatically whenever inventory or shipments changes
+  useEffect(() => {
+    let totalItemsValue = 0;
+    let totalCapacity = 0;
+    let currentFilled = 0;
+    let lowStockCount = 0;
+
+    inventory.forEach((item) => {
+      totalItemsValue += item.stock * item.price;
+      totalCapacity += item.maxCapacity;
+      currentFilled += item.stock;
+      if (item.stock < item.minThreshold) {
+        lowStockCount++;
+      }
+    });
+
+    const activeShipmentsCount = shipments.filter(
+      (s) => s.status === "Diproses" || s.status === "Dalam Perjalanan"
+    ).length;
+
+    const occupancyPercent =
+      totalCapacity > 0
+        ? parseFloat(((currentFilled / totalCapacity) * 100).toFixed(1))
+        : 0;
+
+    setStats({
+      totalItemsValue,
+      occupancyPercent,
+      lowStockCount,
+      activeShipmentsCount,
+      totalUniqueSKUs: inventory.length,
+    });
+  }, [inventory, shipments]);
 
   // Update real-time clock header every second
   useEffect(() => {
@@ -75,42 +171,112 @@ export default function App() {
     return () => clearInterval(clockInterval);
   }, []);
 
-  // RESTOCK POST
+  // RESTOCK DIRECT WRITE ON CLIENT
   const handleRestockItem = async (itemId: string, qty: number): Promise<boolean> => {
+    const pathForQuery = `inventory/${itemId}`;
     try {
-      const res = await fetch("/api/inventory/restock", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: itemId, quantity: qty })
-      });
-      if (res.ok) {
-        // Instant visual update before the poll
-        await fetchDashboardData();
-        return true;
+      const docRef = doc(db, "inventory", itemId);
+      const itemSnap = await getDoc(docRef);
+
+      if (!itemSnap.exists()) {
+        alert("Barang tidak terdaftar di database.");
+        return false;
       }
-    } catch (err) {
-      console.error(err);
+
+      const item = itemSnap.data() as InventoryItem;
+      const finalStock = Math.min(item.maxCapacity, item.stock + qty);
+      const addedReal = finalStock - item.stock;
+
+      await updateDoc(docRef, {
+        stock: finalStock,
+        lastUpdated: new Date().toISOString()
+      });
+
+      // Log manually
+      const logId = `log-manual-${Date.now()}`;
+      await setDoc(doc(db, "logs", logId), {
+        id: logId,
+        timestamp: new Date().toISOString(),
+        type: "incoming",
+        message: `Restok manual sukses: Ditambahkan +${addedReal} ${item.unit} '${item.name}' ke ${item.location}.`
+      });
+
+      return true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, pathForQuery);
+      return false;
     }
-    return false;
   };
 
-  // DISPATCH SHIPMENT POST
+  // DISPATCH SHIPMENT DIRECT WRITE ON CLIENT
   const handleDispatchShipment = async (courier: string, destination: string, itemId: string, qty: number): Promise<boolean> => {
+    if (!courier || !destination || !itemId || qty <= 0) {
+      alert("Isi data formulir pengiriman secara lengkap.");
+      return false;
+    }
+
+    const pathForQuery = `shipments`;
     try {
-      const res = await fetch("/api/shipments/new", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ courier, destination, itemId, quantity: qty })
-      });
-      if (res.ok) {
-        await fetchDashboardData();
-        return true;
-      } else {
-        const errData = await res.json();
-        throw new Error(errData.error || "Gagal membuat pengiriman.");
+      const itemRef = doc(db, "inventory", itemId);
+      const itemSnap = await getDoc(itemRef);
+
+      if (!itemSnap.exists()) {
+        alert("Produk pengiriman tidak valid.");
+        return false;
       }
-    } catch (err: any) {
-      alert(err.message);
+
+      const item = itemSnap.data() as InventoryItem;
+      if (item.stock < qty) {
+        alert(`Stok menipis. Stok tersedia: ${item.stock} ${item.unit}.`);
+        return false;
+      }
+
+      // Deduct stock
+      const nextStock = item.stock - qty;
+      await updateDoc(itemRef, {
+        stock: nextStock,
+        lastUpdated: new Date().toISOString()
+      });
+
+      // Create Shipment document
+      const shpId = `SHP-${Math.floor(Math.random() * 900) + 100}`;
+      const shipWeight = parseFloat(((qty * 1.5) + Math.random() * 2).toFixed(1));
+
+      const shpDoc: Shipment = {
+        id: shpId,
+        courier,
+        destination,
+        weight: shipWeight,
+        items: [{ itemId: item.id, itemName: item.name, quantity: qty }],
+        date: new Date().toISOString(),
+        eta: new Date(Date.now() + 48 * 3600000).toISOString(),
+        status: "Diproses"
+      };
+
+      await setDoc(doc(db, "shipments", shpId), shpDoc);
+
+      // Create standard Log
+      const logId = `log-manual-ship-${Date.now()}`;
+      await setDoc(doc(db, "logs", logId), {
+        id: logId,
+        timestamp: new Date().toISOString(),
+        type: "outgoing",
+        message: `Pelepasan manual sukses: ${qty} unit '${item.name}' dikirim via ${courier} menuju ${destination}.`
+      });
+
+      if (nextStock < item.minThreshold) {
+        const alarmId = `log-alarm-${Date.now()}`;
+        await setDoc(doc(db, "logs", alarmId), {
+          id: alarmId,
+          timestamp: new Date().toISOString(),
+          type: "warning",
+          message: `Peringatan Kritis: Stok '${item.name}' berkurang ke ${nextStock} ${item.unit} (Di bawah ambang batas minimum ${item.minThreshold}).`
+        });
+      }
+
+      return true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, pathForQuery);
       return false;
     }
   };
@@ -252,7 +418,7 @@ export default function App() {
 
               {activeTab === "ai" && (
                 <AiAssistant 
-                  onRefreshDashboard={fetchDashboardData}
+                  onRefreshDashboard={() => {}}
                 />
               )}
             </div>
