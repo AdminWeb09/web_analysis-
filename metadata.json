@@ -1,0 +1,6 @@
+{
+  "name": "Dashboard Analisis Pergudangan",
+  "description": "Dashboard analisis real-time untuk inventaris gudang dan statistik pengiriman barang dengan rekomendasi optimalisasi berbasis AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

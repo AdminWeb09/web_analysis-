@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Catch-all safety gate
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Path protection helper
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\\\-]+$');
+    }
+
+    // Inventory Collection
+    match /inventory/{itemId} {
+      allow read, list: if true;
+      allow create, update: if isValidId(itemId)
+        && request.resource.data.name is string 
+        && request.resource.data.name.size() <= 200
+        && request.resource.data.sku is string
+        && request.resource.data.category is string
+        && request.resource.data.stock is int
+        && request.resource.data.maxCapacity is int
+        && request.resource.data.minThreshold is int
+        && request.resource.data.unit is string
+        && request.resource.data.price is number
+        && request.resource.data.location is string
+        && request.resource.data.lastUpdated is string;
+      allow delete: if isValidId(itemId);
+    }
+
+    // Shipments Collection
+    match /shipments/{shipmentId} {
+      allow read, list: if true;
+      allow create, update: if isValidId(shipmentId)
+        && request.resource.data.courier is string
+        && request.resource.data.destination is string
+        && request.resource.data.weight is number
+        && request.resource.data.status is string
+        && request.resource.data.date is string;
+      allow delete: if isValidId(shipmentId);
+    }
+
+    // Activity Logs Collection (Append-only logs)
+    match /logs/{logId} {
+      allow read, list: if true;
+      allow create: if isValidId(logId)
+        && request.resource.data.message is string
+        && request.resource.data.type is string
+        && request.resource.data.timestamp is string;
+      allow update, delete: if false; // Logs are write-once/immutable
+    }
+  }
+}

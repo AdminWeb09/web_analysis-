@@ -1,0 +1,64 @@
+{
+  "entities": {
+    "inventory": {
+      "title": "InventoryItem",
+      "description": "Warehouse stock inventory items tracking",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "sku": { "type": "string" },
+        "category": { "type": "string" },
+        "stock": { "type": "integer" },
+        "maxCapacity": { "type": "integer" },
+        "minThreshold": { "type": "integer" },
+        "unit": { "type": "string" },
+        "price": { "type": "number" },
+        "location": { "type": "string" },
+        "lastUpdated": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "sku", "category", "stock", "maxCapacity", "minThreshold", "unit", "price", "location", "lastUpdated"]
+    },
+    "shipment": {
+      "title": "Shipment",
+      "description": "Shipment delivery statistics and monitoring",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "courier": { "type": "string" },
+        "destination": { "type": "string" },
+        "weight": { "type": "number" },
+        "date": { "type": "string", "format": "date-time" },
+        "eta": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["Diproses", "Dalam Perjalanan", "Tiba", "Batal"] }
+      },
+      "required": ["id", "courier", "destination", "weight", "date", "eta", "status"]
+    },
+    "log": {
+      "title": "ActivityLog",
+      "description": "Real-time audit log tracking warehouse operations",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "type": { "type": "string", "enum": ["incoming", "outgoing", "warning", "info"] },
+        "message": { "type": "string" }
+      },
+      "required": ["id", "timestamp", "type", "message"]
+    }
+  },
+  "firestore": {
+    "/inventory/{itemId}": {
+      "schema": "inventory",
+      "description": "Catalog of stored inventory in racks with live balances"
+    },
+    "/shipments/{shipmentId}": {
+      "schema": "shipment",
+      "description": "Records of all logistic shipments and couriers dispatches"
+    },
+    "/logs/{logId}": {
+      "schema": "log",
+      "description": "Operational history log trail populated automatically"
+    }
+  }
+}
